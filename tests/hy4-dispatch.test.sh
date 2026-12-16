@@ -268,11 +268,11 @@ except subprocess.TimeoutExpired:
 PY
 }
 
-run_menu_pty "Escolha [1-39/0]" "8" "Escolha [1-3/0]" "1"
+run_menu_pty "Escolha [1-40/0]" "8" "Escolha [1-3/0]" "1"
 assert_hy4
 ok "menu 8 → painel → 1 (Claude + Hy4)"
 
-run_menu_pty "Escolha [1-39/0]" "hy4" "Escolha [1-3/0]" "1"
+run_menu_pty "Escolha [1-40/0]" "hy4" "Escolha [1-3/0]" "1"
 assert_hy4
 ok "alias 'hy4' no prompt do menu"
 

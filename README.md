@@ -74,6 +74,7 @@ ai mcode        # MiniMax Code — CLI própria da MiniMax (aliases: mmc, minima
 ai mcode "prompt"  # MiniMax Code one-shot via 'mcode exec --permission full'
 ai ol           # Ollama Cloud (roda em ollama.com, não na sua máquina)
 ai ab           # GLM-5.3 sem censura (Abliteration.ai) — chat ou one-shot
+ai vn           # Venice: Obliteratus Kimi K3.1 Pro sem censura — chat, one-shot ou Codex (`ai vn codex`)
 ai c "prompt"   # Claude com prompt
 ai conta        # Menu de contas Claude (troca sem logout, macOS)
 ai conta save trabalho   # Salva a conta logada atual como "trabalho"
@@ -110,6 +111,7 @@ ai --help       # Ajuda
 | HF Endpoint (dedicado) | `ai hf` | seu modelo uncensored, servido por vLLM na Hugging Face |
 | Featherless | `ai fl` | catálogo uncensored via API (21 mil+ modelos, plano pago) |
 | Abliteration.ai | `ai ab` | GLM-5.3 hospedado, abliterated (sem censura) — chat, one-shot ou Claude Code (`ai ab claude`) |
+| Venice.ai | `ai vn` | Modelos sem censura (default: Obliteratus Kimi K3.1 Pro) — chat, one-shot ou Codex (`ai vn codex`) |
 | Qwen (Alibaba) | `ai qw` | Qwen Code 1.0 + `qwen4-max-preview` (Token Plan) — CLI própria **ou** dentro do Claude Code |
 | Prime Agent | `ai prime`, `ai pa` | sessão persistente (sem one-shot); subcomandos e `--resume` passam direto |
 | Devin CLI | `ai dv`, `ai devin` | `--permission-mode dangerous --respect-workspace-trust false` |
@@ -308,13 +310,31 @@ Modelo default: `huihui-ai/Qwen2.5-Coder-32B-Instruct-abliterated` (o melhor tes
 ai ab key                    # salva a key ak_... (https://abliteration.ai, 1x por máquina)
 ai ab                        # chat interativo no GLM-5.3 uncensored
 ai ab "audita esse dump"     # one-shot
-ai ab -m abliterated-model   # variante multimodal (aceita imagem/vídeo)
+ai ab ls                     # catálogo vivo, do mais novo ao mais antigo
+ai ab -m abliterated-model-large-flash-v2   # 1M, aceita imagem, 1/3 do preço
 ai ab claude                 # Claude Code INTEIRO em cima do GLM-5.3 sem censura
 ```
 
-**Modo Claude (`ai ab claude`)** — mesmo esquema do `ai glm`: o Claude Code vira só o harness e todo o raciocínio roda no GLM-5.3 abliterated, via endpoint Anthropic-compatible da abliteration.ai (`ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` exportados só na sessão, nada gravado em `~/.claude`). O slot haiku (tarefas de fundo) usa o `abliterated-model`, mais barato — ajuste com `AI_AB_HAIKU_MODEL`. A compactação automática segue a recomendação oficial de 240K para o contexto de 256K (`AI_AB_AUTOCOMPACT_WINDOW`). Setup manual/documentação: [docs.abliteration.ai/integrations/claude-code](https://docs.abliteration.ai/integrations/claude-code).
+**Modo Claude (`ai ab claude`)** — mesmo esquema do `ai glm`: o Claude Code vira só o harness e todo o raciocínio roda no GLM-5.3 abliterated, via endpoint Anthropic-compatible da abliteration.ai (`ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` exportados só na sessão, nada gravado em `~/.claude`). O slot haiku (tarefas de fundo) usa o `abliterated-model-large-flash-v2`, mais barato — ajuste com `AI_AB_HAIKU_MODEL`. A compactação automática segue a recomendação oficial de 240K para o contexto de 256K (`AI_AB_AUTOCOMPACT_WINDOW`). Setup manual/documentação: [docs.abliteration.ai/integrations/claude-code](https://docs.abliteration.ai/integrations/claude-code).
 
-Modelos: `abliterated-model-large-v2` (GLM-5.3, default), `abliterated-model-large` (GLM-5.2) e `abliterated-model` (multimodal). Thinking desligado por padrão; `AI_AB_THINKING=1` religa (no large-v2 o raciocínio não desliga, roda em low). Ajustes: `AI_AB_MODEL`, `AI_AB_HOST`. A key fica no `providers.conf` (chmod 600, slot `abliteration`); `ABLITERATION_API_KEY` no ambiente tem prioridade.
+Modelos: `abliterated-model-large-v2` (GLM-5.3, default), `abliterated-model-large-flash-v2` (dezembro de 2026: 1M, imagem, mais barato) e os anteriores, listados por `ai ab ls`. Thinking desligado por padrão; `AI_AB_THINKING=1` religa (no large-v2 o raciocínio não desliga, roda em low). Ajustes: `AI_AB_MODEL`, `AI_AB_HOST`. A key fica no `providers.conf` (chmod 600, slot `abliteration`); `ABLITERATION_API_KEY` no ambiente tem prioridade.
+
+## Venice.ai (modelos sem censura)
+
+`ai vn` fala com a [Venice](https://venice.ai). O default é o `obliteratus-kimi-k3-1-pro` (Kimi K3.1 Pro sem recusas, 1M de contexto, imagem e tool use). Útil para pesquisa de segurança e pentest autorizado.
+
+```bash
+ai vn key                    # salva a key (1x por máquina)
+ai vn                        # chat interativo
+ai vn "explique este CVE"    # one-shot
+ai vn codex                  # agente: Codex inteiro no modelo da Venice
+ai vn codex -m glm-5-3-flash-uncensored
+ai vn ls                     # só os modelos sem censura, do mais novo ao mais antigo
+```
+
+O agente é o Codex porque a Venice não tem endpoint Anthropic-compatible (só `/chat/completions` e `/responses`). O provider vai por `-c`, só na sessão: nada é gravado em `~/.codex`. **O launcher abre o Codex sem sandbox nem aprovações**, como no item Codex do menu. Ajustes: `AI_VN_MODEL`, `AI_VN_EFFORT`, `AI_VN_HOST`. Key no `providers.conf` (slot `venice`); `VENICE_API_KEY` no ambiente tem prioridade.
+
+No menu, 33 (Abliteration) e 35 (Venice) listam o catálogo vivo para escolher o modelo e o modo.
 
 ## LongCat (Meituan) — dentro do Claude Code
 
@@ -711,7 +731,7 @@ ai conta status          # uso de cada conta (janela 5h / 7 dias) + horário de 
 ai conta use pessoal     # ativa a conta "pessoal" na hora
 ai conta rm backup       # remove um backup salvo
 ai c --conta trabalho    # troca de conta e já lança o Claude
-ai conta                 # menu interativo (também é a opção 39 do menu principal)
+ai conta                 # menu interativo (também é a opção 40 do menu principal)
 ```
 
 **Auto-switch**: com 2+ contas salvas, `ai c` verifica a janela de 5h antes de lançar — se a conta ativa esgotou, troca automaticamente para outra com quota (fail-open: problema de rede nunca bloqueia o launch). Desligar: `AI_CONTA_AUTO_SWITCH=false`. Trocar mais cedo: `AI_CONTA_AUTO_THRESHOLD=95`.

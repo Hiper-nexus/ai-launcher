@@ -19,7 +19,7 @@ fi
 
 set -euo pipefail
 
-AI_LAUNCHER_VERSION="1.73.0"
+AI_LAUNCHER_VERSION="1.74.0"
 
 # ╔══════════════════════════════════════════════════════╗
 # ║  CONFIGURE SUAS FLAGS AQUI                          ║
@@ -126,10 +126,16 @@ FL_MODEL="${AI_FL_MODEL:-huihui-ai/Qwen2.5-Coder-32B-Instruct-abliterated}"
 # GLM-5.3 abliterated (direção de recusa removida nos pesos), servido pela
 # abliteration.ai com API OpenAI-compatible. Keys começam com ak_ e ficam no
 # providers.conf (slot 'abliteration', chmod 600) — nunca neste repo público.
-# Catálogo fixo: abliterated-model (multimodal), abliterated-model-large-v2
-# (GLM-5.3, texto) e abliterated-model-large (GLM-5.2, texto).
+# Catálogo vivo em 'ai ab ls'. Default: abliterated-model-large-v2 (GLM-5.3, o
+# mais forte). O large-flash-v2 (14/12/2026) lê imagem, tem 1M e custa 1/3.
 AB_HOST="${AI_AB_HOST:-https://api.abliteration.ai/v1}"
 AB_MODEL="${AI_AB_MODEL:-abliterated-model-large-v2}"
+
+# ── Venice.ai (modelos sem censura, API OpenAI-compatible) ─
+# Não tem endpoint Anthropic (/messages dá 404 em 16/12/2026), então o modo
+# agente é o Codex, pela Responses API. Key no providers.conf (slot 'venice').
+VN_HOST="${AI_VN_HOST:-https://api.venice.ai/api/v1}"
+VN_MODEL="${AI_VN_MODEL:-obliteratus-kimi-k3-1-pro}"
 
 # ── Muse Spark (Meta AI) ─────────────────────────────────
 # API compatível com a Messages API da Anthropic (POST /v1/messages, SSE).
@@ -4221,6 +4227,7 @@ C_LONGCAT=$(_fg 255 170   0 214 33)  # laranja LongCat (Meituan)
 C_MERCURY=$(_fg  44 154 242  33 34)  # azul Inception (Mercury)
 C_HY4=$(_fg      93 135 255  69 34)  # azul Tencent (Hy4)
 C_AB=$(_fg      239  68  68 196 31)  # vermelho Abliteration (sem censura)
+C_VN=$(_fg      244 114  82 209 33)  # coral Venice (sem censura)
 C_SEC=$(_fg     244  63  94 203 31)  # vermelho segurança
 C_TOOL=$(_fg    250 204  21 220 33)  # âmbar ferramentas
 C_RULE=$(_fg     71  85 105 240 90)  # linhas/separadores (90 = cinza; 30 é
@@ -4263,7 +4270,7 @@ _banner_build_gradient() {
 # viraria listra suja em vez de transição.
 _banner_line() {
     local line="$1" i ch
-    if [[ "$COLOR_DEPTH" != 24 ]]; then
+    if [[ "$COLOR_DEPTH" != 24 ]] || (( ${#line} > ${#BANNER_GRAD[@]} )); then
         printf '%b%s%b' "${C_QWEN}${BOLD}" "$line" "$RESET"
         return
     fi
@@ -5868,36 +5875,45 @@ ab_status_icon() {
     [[ -n "$(ab_api_key)" ]] && echo -e "${GREEN}✔${RESET}" || echo -e "${YELLOW}✗ sem key${RESET}"
 }
 
-# Chat contra a abliteration.ai (API OpenAI-compatible, streaming).
-# Sem prompt = REPL; com prompt = one-shot. thinking desligado por padrão
-# (AI_AB_THINKING=1 religa; no large-v2 o raciocínio não desliga, só baixa).
+# thinking desligado por padrão (AI_AB_THINKING=1 religa; no large-v2 o
+# raciocínio não desliga, só baixa).
 ab_chat() {
     local model="$1"; shift
     local key; key=$(ab_require_key) || return 1
+    local think=false; [[ "${AI_AB_THINKING:-}" == 1 ]] && think=true
+    sc_chat "Abliteration" "$AB_HOST" "$key" "$model" \
+        "{\"max_tokens\": 8192, \"thinking\": ${think}}" "$@"
+}
+
+# Chat streaming contra uma API OpenAI-compatible sem censura (Abliteration,
+# Venice). Sem prompt = REPL; com prompt = one-shot.
+# sc_chat <nome> <url> <key> <modelo> <json extra do body> [prompt...]
+sc_chat() {
+    local name="$1" url="$2" key="$3" model="$4" extra="$5"; shift 5
     require_python || return 1
 
-    save_history "Abliteration [${model}]"
+    save_history "${name} [${model}]"
     if [[ $# -gt 0 ]]; then
-        echo -e "${GREEN}Abliteration:${RESET} ${model} ${DIM}(one-shot, sem censura)${RESET}"
+        echo -e "${GREEN}${name}:${RESET} ${model} ${DIM}(one-shot, sem censura)${RESET}"
     else
-        echo -e "${GREEN}Abliteration:${RESET} ${model} ${DIM}(/sair encerra, /limpar zera o contexto)${RESET}"
+        echo -e "${GREEN}${name}:${RESET} ${model} ${DIM}(/sair encerra, /limpar zera o contexto)${RESET}"
     fi
     echo ""
 
-    local pyfile; pyfile=$(mktemp -t ai-ab.XXXXXX) || return 1
+    local pyfile; pyfile=$(mktemp -t ai-sc.XXXXXX) || return 1
     trap "rm -f '$pyfile'" RETURN
     cat > "$pyfile" <<'PY'
 import json, os, sys, urllib.request, urllib.error
 
-URL = os.environ["AB_URLV"].rstrip("/") + "/chat/completions"
-KEY = os.environ["AB_KEY"]
-MODEL = os.environ["AB_MODELV"]
-THINKING = os.environ.get("AB_THINK") == "1"
+URL = os.environ["SC_URL"].rstrip("/") + "/chat/completions"
+KEY = os.environ["SC_KEY"]
+MODEL = os.environ["SC_MODEL"]
+EXTRA = json.loads(os.environ["SC_EXTRA"])
 DIM, RESET, RED = "\033[2m", "\033[0m", "\033[31m"
 
 def stream(messages):
     body = json.dumps({"model": MODEL, "messages": messages, "stream": True,
-                       "max_tokens": 8192, "thinking": THINKING}).encode()
+                       **EXTRA}).encode()
     req = urllib.request.Request(URL, data=body, headers={
         "Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
     parts = []
@@ -5941,8 +5957,88 @@ while True:
     if out is None: history.pop(); continue
     history.append({"role":"assistant","content":out}); print()
 PY
-    AB_URLV="$AB_HOST" AB_KEY="$key" AB_MODELV="$model" \
-        AB_THINK="${AI_AB_THINKING:-}" python3 "$pyfile" "$@"
+    SC_URL="$url" SC_KEY="$key" SC_MODEL="$model" SC_EXTRA="$extra" \
+        python3 "$pyfile" "$@"
+}
+
+# Catálogo vivo, do mais novo para o mais velho. Uma linha por modelo:
+# id<TAB>resumo. Na Venice (filter=1) só entram os sem censura; os e2ee-*
+# ficam fora porque exigem cliente com criptografia ponta a ponta.
+# sc_models <url> <key> <filter>
+sc_models() {
+    require_python || return 1
+    SC_URL="$1" SC_KEY="$2" SC_FILTER="${3:-}" python3 - <<'PY' | tr -d '\r'
+import json, os, re, sys, time, urllib.request
+req = urllib.request.Request(os.environ["SC_URL"].rstrip("/") + "/models",
+    headers={"Authorization": "Bearer " + os.environ["SC_KEY"], "User-Agent": "ai-launcher"})
+try:
+    data = json.load(urllib.request.urlopen(req, timeout=30))["data"]
+except Exception as e:
+    print("erro ao listar modelos:", str(e)[:160], file=sys.stderr); sys.exit(1)
+for m in sorted(data, key=lambda m: -(m.get("created") or 0)):
+    spec = m.get("model_spec") or {}
+    name = spec.get("name") or ""
+    if os.environ["SC_FILTER"] and (m["id"].startswith("e2ee-") or not re.search(
+            r"uncensored|abliterat|obliterat|heretic", m["id"] + " " + name, re.I)):
+        continue
+    p = spec.get("pricing") or {}
+    if p:
+        pin, pout = p["input"]["usd"], p["output"]["usd"]
+    else:
+        p = m.get("pricing") or {}
+        pin, pout = float(p.get("prompt", 0)) * 1e6, float(p.get("completion", 0)) * 1e6
+    vis = (spec.get("capabilities") or {}).get("supportsVision") or "image" in m.get("input_modalities", [])
+    day = time.strftime("%d/%m/%Y", time.gmtime(m.get("created") or 0))
+    print(f"{m['id']}\t{day}  {m.get('context_length', 0) // 1000}K  US$ {pin:g}/{pout:g} por 1M{'  imagem' if vis else ''}")
+PY
+}
+
+sc_list() {
+    local rows id info
+    rows=$(sc_models "$@") || return 1
+    while IFS=$'\t' read -r id info; do
+        printf "  %-42s ${DIM}%s${RESET}\n" "$id" "$info"
+    done <<<"$rows"
+}
+
+# Painel do menu: escolhe o modelo no catálogo vivo e depois o modo.
+# sc_menu_panel ab|vn
+sc_menu_panel() {
+    local p="$1" name url key model filter="" agent rows id info n=0 opt
+    local -a ids=()
+    if [[ "$p" == vn ]]; then
+        name="Venice"; url="$VN_HOST"; model="$VN_MODEL"; filter=1; agent="Codex"
+    else
+        name="Abliteration"; url="$AB_HOST"; model="$AB_MODEL"; agent="Claude Code"
+    fi
+    if ! key=$("${p}_require_key" 2>/dev/null); then
+        "${p}_save_key" || return 1
+        key=$("${p}_require_key") || return 1
+    fi
+    echo -e "\n  ${BOLD}${name}${RESET} ${DIM}(sem censura, do mais novo para o mais antigo)${RESET}"
+    if rows=$(sc_models "$url" "$key" "$filter") && [[ -n "$rows" ]]; then
+        while IFS=$'\t' read -r id info; do
+            n=$((n + 1)); ids+=("$id")
+            printf "  ${BOLD}%2s)${RESET} %-42s ${DIM}%s${RESET}\n" "$n" "$id" "$info"
+        done <<<"$rows"
+        read -rp "  Modelo [1-${n}] (Enter = ${model}): " opt
+        opt=$(normalize_choice "$opt")
+        if [[ -n "$opt" ]]; then
+            [[ "$opt" =~ ^[0-9]{1,3}$ ]] && (( 10#$opt >= 1 && 10#$opt <= n )) ||
+                { echo "  Opção inválida."; return 1; }
+            model="${ids[10#$opt - 1]}"
+        fi
+    fi
+    echo -e "  ${BOLD}1)${RESET} Chat    ${BOLD}2)${RESET} Agente no ${agent}    ${BOLD}3)${RESET} Trocar key    ${BOLD}0)${RESET} Voltar"
+    read -rp "  Escolha [1-3/0] (default 1): " opt
+    opt=$(normalize_choice "$opt")
+    case "${opt:-1}" in
+        1) "${p}_chat" "$model" ;;
+        2) if [[ "$p" == vn ]]; then vn_launch_codex -m "$model"
+           else AI_AB_CLAUDE_MODEL="$model" ab_launch_claude; fi ;;
+        3) "${p}_save_key" ;;
+        *) return 0 ;;
+    esac
 }
 
 ab_dispatch() {
@@ -5950,6 +6046,8 @@ ab_dispatch() {
     local model="$AB_MODEL"
     case "$sub" in
         key|token)  shift || true; ab_save_key "${1:-}"; return $? ;;
+        ls|models)  local key; key=$(ab_require_key) || return 1
+                    sc_list "$AB_HOST" "$key"; return $? ;;
         claude)     shift || true; ab_launch_claude "$@"; return $? ;;
         -m|--model) shift || true; model="${1:-}"; [[ -z "$model" ]] && { echo -e "${RED}Uso: ai ab -m <modelo>${RESET}"; return 1; }; shift || true ;;
     esac
@@ -5973,7 +6071,7 @@ ab_launch_claude() {
     export ANTHROPIC_DEFAULT_SONNET_MODEL="$model"
     export ANTHROPIC_DEFAULT_OPUS_MODEL="$model"
     # haiku = tarefas de fundo (títulos etc.): vai o modelo mais barato do catálogo
-    export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AI_AB_HAIKU_MODEL:-abliterated-model}"
+    export ANTHROPIC_DEFAULT_HAIKU_MODEL="${AI_AB_HAIKU_MODEL:-abliterated-model-large-flash-v2}"
     export CLAUDE_CODE_SUBAGENT_MODEL="$model"
     # docs: 256K de contexto -> compacta em 240k p/ sobrar system prompt + tools
     export CLAUDE_CODE_AUTO_COMPACT_WINDOW="${AI_AB_AUTOCOMPACT_WINDOW:-240000}"
@@ -5983,6 +6081,87 @@ ab_launch_claude() {
     enter_repo_if_needed
     # launch() já registra o histórico e faz o exec do claude
     launch "Claude via Abliteration" claude "$CLAUDE_PROMPT_FLAG" CLAUDE_FLAGS "$@"
+}
+
+# ╔══════════════════════════════════════════════════════╗
+# ║  VENICE.AI — modelos sem censura (chat e Codex)      ║
+# ╚══════════════════════════════════════════════════════╝
+
+vn_api_key() {
+    local k="${VENICE_API_KEY:-}"
+    [[ -z "$k" ]] && k=$(provider_load_key venice 2>/dev/null || true)
+    printf '%s' "$k"
+}
+
+vn_require_key() {
+    local k; k=$(vn_api_key)
+    if [[ -z "$k" ]]; then
+        echo -e "${RED}Erro: nenhuma API key da Venice.${RESET}" >&2
+        echo "  Pegue em: https://venice.ai/settings/api" >&2
+        echo "  Depois:   ai vn key" >&2
+        return 1
+    fi
+    printf '%s' "$k"
+}
+
+vn_save_key() {
+    local key="${1:-}"
+    if [[ -z "$key" && -t 0 ]]; then
+        read -rsp "$(echo -e "  ${BOLD}API key da Venice:${RESET} ")" key; echo ""
+    fi
+    [[ -z "$key" ]] && { echo -e "${RED}Erro: key vazia.${RESET}" >&2; return 1; }
+    provider_save_key venice "$key" || return 1
+    echo -e "${GREEN}✔ Key salva em ${PROVIDERS_FILE}${RESET} ${DIM}(chmod 600)${RESET}"
+}
+
+vn_status_icon() {
+    [[ -n "$(vn_api_key)" ]] && echo -e "${GREEN}✔${RESET}" || echo -e "${YELLOW}✗ sem key${RESET}"
+}
+
+vn_chat() {
+    local model="$1"; shift
+    local key; key=$(vn_require_key) || return 1
+    sc_chat "Venice" "$VN_HOST" "$key" "$model" '{}' "$@"
+}
+
+# Codex no modelo da Venice. Tudo por -c, só nesta sessão: nada é gravado no
+# ~/.codex, e a key vai por env (env_key), nunca por argv.
+vn_launch_codex() {
+    local model="$VN_MODEL" window=1000000
+    if [[ "${1:-}" == -m || "${1:-}" == --model ]]; then
+        [[ -n "${2:-}" ]] || { echo -e "${RED}Uso: ai vn codex -m <modelo>${RESET}"; return 1; }
+        model="$2"; shift 2
+    fi
+    local key; key=$(vn_require_key) || return 1
+    # Janelas menores que 1M no catálogo (16/12/2026)
+    case "$model" in
+        venice-uncensored*) window=128000 ;;
+        *heretic*)          window=200000 ;;
+    esac
+    export VENICE_API_KEY="$key"
+    CODEX_FLAGS+=(-m "$model"
+        -c "model_provider=venice"
+        -c "model_providers.venice.name=Venice"
+        -c "model_providers.venice.base_url=${VN_HOST}"
+        -c "model_providers.venice.env_key=VENICE_API_KEY"
+        -c "model_providers.venice.wire_api=responses"
+        -c "model_reasoning_effort=${AI_VN_EFFORT:-high}"
+        -c "model_context_window=${window}"
+        -c "model_auto_compact_token_limit=$((window * 9 / 10))")
+    enter_repo_if_needed
+    launch "Codex via Venice (${model})" codex "$CODEX_PROMPT_FLAG" CODEX_FLAGS "$@"
+}
+
+vn_dispatch() {
+    local model="$VN_MODEL" key
+    case "${1:-}" in
+        key|token)  shift; vn_save_key "${1:-}"; return $? ;;
+        ls|models)  key=$(vn_require_key) || return 1
+                    sc_list "$VN_HOST" "$key" 1; return $? ;;
+        codex|x)    shift; vn_launch_codex "$@"; return $? ;;
+        -m|--model) model="${2:-}"; [[ -z "$model" ]] && { echo -e "${RED}Uso: ai vn -m <modelo>${RESET}"; return 1; }; shift 2 ;;
+    esac
+    vn_chat "$model" "$@"
 }
 
 # ╔══════════════════════════════════════════════════════╗
@@ -6841,7 +7020,8 @@ def alvos_json():
     """(rótulo, arquivo, chave, estilo da entrada). Só os que existem são tocados."""
     return unicos([
         ("gemini", J(".gemini", "settings.json"), "mcpServers", "std"),
-        ("antigravity", J(".gemini", "antigravity", "mcp_config.json"), "mcpServers", "std"),
+        ("antigravity", J(".gemini", "config", "mcp_config.json"), "mcpServers", "std"),
+        ("antigravity (legado)", J(".gemini", "antigravity", "mcp_config.json"), "mcpServers", "std"),
         ("qwen", J(".qwen", "settings.json"), "mcpServers", "std"),
         ("kimi", J(".kimi", "mcp.json"), "mcpServers", "std"),
         ("cursor", J(".cursor", "mcp.json"), "mcpServers", "std"),
@@ -7971,15 +8151,25 @@ Abliteration.ai (GLM-5.3 hospedado, abliterated — sem censura):
   ab                     Chat interativo no GLM-5.3 sem censura
   ab claude              Claude Code inteiro em cima do GLM-5.3 (Anthropic-compat)
   ab "prompt"            One-shot com prompt direto
-  ab -m <modelo>         Outro modelo: abliterated-model (multimodal),
-                         abliterated-model-large-v2 (GLM-5.3, default),
-                         abliterated-model-large (GLM-5.2)
+  ab ls                  Lista os modelos do catálogo, do mais novo ao mais antigo
+  ab -m <modelo>         Outro modelo: abliterated-model-large-v2 (GLM-5.3,
+                         default), abliterated-model-large-flash-v2 (1M, imagem)
   ab key [key]           Salva a API key ak_... (https://abliteration.ai)
   Modelo default: AI_AB_MODEL. Thinking off por padrão; AI_AB_THINKING=1
   religa (no large-v2 o raciocínio não desliga, só roda em low). Sem retenção
   de prompts; billing por token. Key no providers.conf (chmod 600).
-  No modo claude: slot haiku usa AI_AB_HAIKU_MODEL (default abliterated-model)
+  No modo claude: slot haiku usa AI_AB_HAIKU_MODEL (default
+  abliterated-model-large-flash-v2)
   e a compactação automática segue AI_AB_AUTOCOMPACT_WINDOW (default 240000).
+
+Venice.ai (modelos sem censura — chat ou agente no Codex):
+  vn / venice            Chat no Obliteratus Kimi K3.1 Pro (1M, sem censura)
+  vn "prompt"            One-shot com prompt direto
+  vn codex ["prompt"]    Codex inteiro no modelo da Venice (codex -m <modelo>)
+  vn ls                  Lista os modelos sem censura do catálogo
+  vn -m <modelo>         Outro modelo, ex: venice-uncensored
+  vn key [key]           Salva a API key (https://venice.ai/settings/api)
+  Ajustes: AI_VN_MODEL, AI_VN_EFFORT (none|low|high|max, default high).
 
 Qwen (Alibaba Model Studio / Token Plan — DUAS opções):
   qw / qwen              Opção 1: Qwen Code 1.0 (CLI própria da Qwen, binário nativo)
@@ -8167,6 +8357,8 @@ Exemplos:
   ai ab "audita esse dump"        Abliteration one-shot
   ai ab claude                    Claude Code em cima do GLM-5.3 sem censura
   ai ab key                       Salva a key ak_... (1x por máquina)
+  ai vn                           Venice (Obliteratus Kimi K3.1 Pro sem censura)
+  ai vn codex                     Codex em cima do modelo da Venice
   ai qw                           Qwen Code 1.0 (qwen4-max-preview, Token Plan)
   ai qw claude                    Claude Code usando o Qwen
   ai qw key                       Salva a key da Alibaba/DashScope
@@ -9626,6 +9818,10 @@ elif [[ ${1:-} == "ab" || ${1:-} == "abliteration" ]]; then
     shift
     ab_dispatch "$@"
     exit $?
+elif [[ ${1:-} == "vn" || ${1:-} == "venice" ]]; then
+    shift
+    vn_dispatch "$@"
+    exit $?
 elif [[ ${1:-} == "qw" || ${1:-} == "qwen" ]]; then
     shift
     qwen_dispatch "$@"
@@ -9838,7 +10034,7 @@ if [[ ! -t 0 ]]; then
     exit 1
 fi
 
-MENU_ROWS_WITH_FLAGS=78   # altura do menu completo, com a lista de flags
+MENU_ROWS_WITH_FLAGS=79   # altura do menu completo, com a lista de flags
 
 while true; do
 preload_versions & disown 2>/dev/null || true   # background: 1ª renderização
@@ -9876,6 +10072,7 @@ ollama_status=$(ollama_status_icon)
 hf_status=$(hf_status_icon)
 fl_status=$(fl_status_icon)
 abl_status=$(ab_status_icon)
+vn_status=$(vn_status_icon)
 
 claude_ver=$(get_version claude)
 glm_ver="${claude_ver}" # GLM usa Claude Code
@@ -9950,13 +10147,14 @@ menu_row 31 "$C_DEEPSEEK" "DeepSeek V4-Pro" "${deepseek_ver}"  "${deepseek_statu
 menu_row 32 "$C_DEEPSEEK" "DS V4.1 Flash"  "${deepseek_ver}"  "${deepseek_status}"
 menu_row 33 "$C_AB"       "Abliteration" "${_ab_menu_label}"    "${abl_status}"
 menu_row 34 "$C_AB"       "Claude+Ablit" "${_ab_menu_label}"    "${abl_status}"
-menu_row 35 "$C_STEP"     "Step Plan"    "${STEP_MODEL_LABEL}"  "${step_status}"
+menu_row 35 "$C_VN"       "Venice"       "${VN_MODEL}"          "${vn_status}"
+menu_row 36 "$C_STEP"     "Step Plan"    "${STEP_MODEL_LABEL}"  "${step_status}"
 
 menu_group "FERRAMENTAS"
-menu_tool 36 "$C_SEC"  "🛡️  Codex Security" "${secscan_ver}" "${secscan_status}"
-menu_tool 37 "$C_TOOL" "🔌 Providers"
-menu_tool 38 "$C_TOOL" "⚙️  Toggle Flags"
-menu_tool 39 "$C_TOOL" "👤 Contas (Claude / Codex)"
+menu_tool 37 "$C_SEC"  "🛡️  Codex Security" "${secscan_ver}" "${secscan_status}"
+menu_tool 38 "$C_TOOL" "🔌 Providers"
+menu_tool 39 "$C_TOOL" "⚙️  Toggle Flags"
+menu_tool 40 "$C_TOOL" "👤 Contas (Claude / Codex)"
 echo -e "  ${DIM} 0) Sair${RESET}"
 echo ""
 
@@ -9988,7 +10186,7 @@ fi
 show_last_used
 echo ""
 
-read -rp "Escolha [1-39/0]: " choice
+read -rp "Escolha [1-40/0]: " choice
 choice=$(normalize_choice "$choice")
 
 case $choice in
@@ -10087,16 +10285,17 @@ case $choice in
        export ANTHROPIC_MODEL="$(deepseek_wire_model "$DEEPSEEK_V41_MODEL")"
        enter_repo_if_needed
        launch "DeepSeek V4.1 Flash" claude "$CLAUDE_PROMPT_FLAG" CLAUDE_FLAGS ;;
-   33) ab_dispatch || true ;;
+   33|ab) sc_menu_panel ab || true ;;
    34) ab_launch_claude ;;
-   35|step)
+   35|vn|venice) sc_menu_panel vn || true ;;
+   36|step)
        provider_setup_env "step" || continue
        enter_repo_if_needed
        launch "Step Plan (${STEP_MODEL_LABEL})" claude "$CLAUDE_PROMPT_FLAG" CLAUDE_FLAGS ;;
-   36) enter_repo_if_needed
+   37) enter_repo_if_needed
        launch_codex_security ;;
-   37) provider_list ;;
-   38) flags_menu
+   38) provider_list ;;
+   39) flags_menu
        echo ""
        echo -e "  ${BOLD}Depois das flags:${RESET}"
        echo "  1) Lançar Claude agora"
@@ -10116,7 +10315,7 @@ case $choice in
            *) echo "Opção inválida."; exit 1 ;;
        esac
        ;;
-   39) conta_menu ;;
+   40) conta_menu ;;
     0) echo "Saindo."; exit 0 ;;
     *) echo "Opção inválida."; exit 1 ;;
 esac
